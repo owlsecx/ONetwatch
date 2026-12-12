@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # ╔══════════════════════════════════════════════════════════════════════════════╗
-# ║                         ONetWatch — v1.1                                   ║
+# ║                         ONetWatch — v1.0                                   ║
 # ║            Network MITM · ARP · Packet Sentinel for OWL OS                 ║
 # ║                                                                             ║
 # ║   Developer : khaled.s.haddad                                               ║
@@ -10,7 +10,7 @@
 # ╚══════════════════════════════════════════════════════════════════════════════╝
 
 """
-ONetWatch v1.1 — Professional network monitoring tool.
+ONetWatch v1.0 — Professional network monitoring tool.
 
 Features
 ────────
@@ -61,7 +61,7 @@ except ImportError:
 #  METADATA
 # ════════════════════════════════════════════════════════════════════════════
 APP_NAME  = "ONetWatch"
-VERSION   = "v1.1"
+VERSION   = "v1.0"
 DEVELOPER = "khaled.s.haddad"
 WEBSITE   = "owlsec.org"
 YEAR      = "2026"
@@ -1072,7 +1072,7 @@ class ONetWatchApp(tk.Tk):
         # Options
         _section_label("OPTIONS", pady_top=0)
         self._dns_enabled = tk.BooleanVar(value=True)
-        self._geo_enabled = tk.BooleanVar(value=False)  # v1.1: off by default (no external lookup)
+        self._geo_enabled = tk.BooleanVar(value=False)  # off by default (no external lookup)
         self._sound_enabled = tk.BooleanVar(value=True)
         self._autoscroll   = tk.BooleanVar(value=True)
 
@@ -1287,7 +1287,7 @@ class ONetWatchApp(tk.Tk):
     # ════════════════════════════════════════════════════════════
     def _detect_interfaces(self):
         try:
-            # Include lo for localhost sandbox testing (v1.1)
+            # Include lo for localhost sandbox testing
             ifs = list(get_if_list()) or ["lo"]
             self.iface_combo["values"] = ifs
             # Prefer non-loopback if available, else lo
@@ -1750,7 +1750,7 @@ class ONetWatchApp(tk.Tk):
 
 
     # ════════════════════════════════════════════════════════════
-    #  OFFLINE PCAP LOAD (v1.1) — no live capture required
+    #  OFFLINE PCAP LOAD — no live capture required
     # ════════════════════════════════════════════════════════════
     def load_pcap(self):
         """Replay a PCAP through the same analysis pipeline (sandbox-safe)."""
