@@ -6,7 +6,7 @@
 # ║   Developer : khaled.s.haddad                                               ║
 # ║   Website   : owlsec.org                                                    ║
 # ║   Year      : 2026                                                          ║
-# ║   License   : OWL OS Internal Tool                                          ║
+# ║   License   : GPL-2.0                                                       ║
 # ╚══════════════════════════════════════════════════════════════════════════════╝
 
 """
