@@ -31,6 +31,7 @@ Usage (requires root / CAP_NET_RAW)
 """
 
 import csv
+from typing import List
 import json
 import logging
 import os
@@ -258,7 +259,7 @@ class ARPEngine:
             self.ip_mac_table.clear()
             self.arp_times.clear()
 
-    def analyze(self, pkt) -> list[str]:
+    def analyze(self, pkt) -> List[str]:
         findings = []
         if not pkt.haslayer(ARP):
             return findings
@@ -345,7 +346,7 @@ class DeviceTracker:
             if ip in self._devices and geo:
                 self._devices[ip]["geo"] = geo
 
-    def snapshot(self) -> list[dict]:
+    def snapshot(self) -> List[dict]:
         with self._lock:
             items = list(self._devices.items())
         items.sort(key=lambda x: x[1]["pkts"], reverse=True)
