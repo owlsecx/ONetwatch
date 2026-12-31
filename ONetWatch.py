@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # ╔══════════════════════════════════════════════════════════════════════════════╗
-# ║                         ONetWatch — v1.0                                   ║
+# ║                         ONetWatch — v2.0.0                                 ║
 # ║            Network MITM · ARP · Packet Sentinel for OWL OS                 ║
 # ║                                                                             ║
 # ║   Developer : khaled.s.haddad                                               ║
@@ -10,7 +10,7 @@
 # ╚══════════════════════════════════════════════════════════════════════════════╝
 
 """
-ONetWatch v1.0 — Professional network monitoring tool.
+ONetWatch v2.0.0 — Professional network monitoring tool.
 
 Features
 ────────
@@ -30,12 +30,18 @@ Usage (requires root / CAP_NET_RAW)
     sudo ONetWatch
 """
 
+import warnings
+import atexit
 import csv
 from typing import List
+import html
+import ipaddress
 import json
 import logging
 import os
 import platform
+import re
+import signal
 import socket
 import sys
 import threading
@@ -48,12 +54,14 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 # ── Suppress scapy noise ────────────────────────────────────────────────────
+warnings.filterwarnings("ignore", module=r"scapy\.")
 logging.getLogger("scapy.runtime").setLevel(logging.ERROR)
 logging.getLogger("scapy.loading").setLevel(logging.ERROR)
 
 try:
     from scapy.all import (ARP, Ether, IP, ICMP, TCP, UDP,
-                           Raw, get_if_list, sniff)
+                           Raw, PcapReader, PcapWriter,
+                           get_if_list, sniff, wrpcap)
 except ImportError:
     print("[!] scapy not found.  Install with:  pip install scapy")
     sys.exit(1)
@@ -62,7 +70,7 @@ except ImportError:
 #  METADATA
 # ════════════════════════════════════════════════════════════════════════════
 APP_NAME  = "ONetWatch"
-VERSION   = "v1.0"
+VERSION   = "v2.0.0"
 DEVELOPER = "khaled.s.haddad"
 WEBSITE   = "owlsec.org"
 YEAR      = "2026"
@@ -123,8 +131,26 @@ def _fmt_bytes(n: int) -> str:
         return f"{n/1_048_576:.1f} MB"
     return f"{n/1_073_741_824:.2f} GB"
 
+_UNITS = {"B": 1, "KB": 1024, "MB": 1_048_576, "GB": 1_073_741_824}
+
+def _sort_key(text: str):
+    """Order of a table cell: sizes and numbers, addresses, then words."""
+    text = str(text).strip()
+    size = re.fullmatch(r"(\d+(?:\.\d+)?)(?: (B|KB|MB|GB))?", text)
+    if size:
+        return (0, float(size[1]) * _UNITS.get(size[2], 1), "")
+    try:
+        ip = ipaddress.ip_address(text)
+        return (1, float(ip.version), f"{int(ip):039d}")
+    except ValueError:
+        return (2, 0.0, text.lower())
+
 def _now_ts() -> str:
     return datetime.now().strftime("%H:%M:%S.%f")[:-3]
+
+def _pkt_ts(pkt) -> str:
+    """Time the packet was captured (a file keeps its own times)."""
+    return datetime.fromtimestamp(float(pkt.time)).strftime("%H:%M:%S.%f")[:-3]
 
 def _full_ts() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -268,11 +294,11 @@ class ARPEngine:
         src_mac = pkt[ARP].hwsrc.lower()
         dst_ip  = pkt[ARP].pdst
 
-        now = time.monotonic()
+        now = float(pkt.time)   # so a file is judged by its own times
         with self._lock:
             self.arp_times.append(now)
             cutoff = now - ARP_RATE_WINDOW
-            while self.arp_times and self.arp_times[0] < cutoff:
+            while self.arp_times and not cutoff <= self.arp_times[0] <= now:
                 self.arp_times.popleft()
             rate = len(self.arp_times) / ARP_RATE_WINDOW
             gw   = self.gateway_ip
@@ -367,7 +393,7 @@ class DeviceTracker:
 class ExportDialog(tk.Toplevel):
     """Modal dialog: user picks output format and save location."""
 
-    FORMATS = ["JSON", "CSV", "TXT (Human-readable)"]
+    FORMATS = ["JSON", "CSV", "TXT (Human-readable)", "HTML (Report)"]
 
     def __init__(self, parent, packets: list, arp_records: dict,
                  device_tracker: DeviceTracker,
@@ -444,7 +470,7 @@ class ExportDialog(tk.Toplevel):
 
     def _center(self, parent):
         self.update_idletasks()
-        w, h = 420, 340
+        w, h = 420, 370
         px = parent.winfo_rootx() + (parent.winfo_width()  - w) // 2
         py = parent.winfo_rooty() + (parent.winfo_height() - h) // 2
         self.geometry(f"{w}x{h}+{px}+{py}")
@@ -458,16 +484,20 @@ class ExportDialog(tk.Toplevel):
                     "Opens in Excel / LibreOffice Calc.",
             "TXT":  "Human-readable report with headers,\n"
                     "summary block, alerts list and device table.",
+            "HTML": "Self-contained report page: protocols, alerts and\n"
+                    "devices, with sorting and search in any browser.",
         }
         self._desc_lbl.config(text=msgs.get(fmt, ""))
 
     def _save(self):
         fmt = self._fmt.get()
-        exts  = {"JSON": ".json", "CSV": ".csv",  "TXT": ".txt"}
+        exts  = {"JSON": ".json", "CSV": ".csv",  "TXT": ".txt",
+                 "HTML": ".html"}
         types = {
             "JSON": [("JSON files", "*.json"), ("All files", "*.*")],
             "CSV":  [("CSV files",  "*.csv"),  ("All files", "*.*")],
             "TXT":  [("Text files", "*.txt"),  ("All files", "*.*")],
+            "HTML": [("HTML files", "*.html"), ("All files", "*.*")],
         }
         init = f"onetwatch_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
         path = filedialog.asksaveasfilename(
@@ -484,6 +514,8 @@ class ExportDialog(tk.Toplevel):
                 self._write_json(path)
             elif fmt == "CSV":
                 self._write_csv(path)
+            elif fmt == "HTML":
+                self._write_html(path)
             else:
                 self._write_txt(path)
             messagebox.showinfo(
@@ -511,6 +543,18 @@ class ExportDialog(tk.Toplevel):
         }
         with open(path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, default=str)
+
+    def _write_html(self, path: str):
+        protocols = defaultdict(int)
+        for p in self._packets:
+            protocols[p["proto"]] += 1
+        page = capture_page(
+            "Network Capture Report", [("Exported", _full_ts())],
+            {"total_packets": self._total, "alerts": self._alerts,
+             "unique_devices": self._dt.count()},
+            protocols, self._packets, self._dt.snapshot())
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(page)
 
     def _write_csv(self, path: str):
         if not self._packets:
@@ -660,6 +704,8 @@ You will choose:
   [TXT]   Human-readable report with summary, alert list,
           device bandwidth table and packet log.
 
+  [HTML]  Self-contained report page with search and sorting.
+
 After choosing format, a file-save dialog lets you pick
 the exact folder and filename — no hidden default paths.
 
@@ -805,6 +851,8 @@ class ONetWatchApp(tk.Tk):
 
         # ── State ───────────────────────────────────────────────
         self.capturing      = False
+        self._tree_records: dict = {}   # row id → packet
+        self._sort_by: dict      = {}   # table → (column, descending)
         self.sniffer_thread = None
         self.table_packets: list  = []
         self._packets_lock  = threading.Lock()
@@ -1073,7 +1121,7 @@ class ONetWatchApp(tk.Tk):
         # Options
         _section_label("OPTIONS", pady_top=0)
         self._dns_enabled = tk.BooleanVar(value=True)
-        self._geo_enabled = tk.BooleanVar(value=False)  # off by default (no external lookup)
+        self._geo_enabled = tk.BooleanVar(value=False)  # v1.1: off by default (no external lookup)
         self._sound_enabled = tk.BooleanVar(value=True)
         self._autoscroll   = tk.BooleanVar(value=True)
 
@@ -1288,7 +1336,7 @@ class ONetWatchApp(tk.Tk):
     # ════════════════════════════════════════════════════════════
     def _detect_interfaces(self):
         try:
-            # Include lo for localhost sandbox testing
+            # Include lo for localhost sandbox testing (v1.1)
             ifs = list(get_if_list()) or ["lo"]
             self.iface_combo["values"] = ifs
             # Prefer non-loopback if available, else lo
@@ -1351,7 +1399,7 @@ class ONetWatchApp(tk.Tk):
     #  PACKET PROCESSING
     # ════════════════════════════════════════════════════════════
     def _process_packet(self, pkt):
-        ts       = _now_ts()
+        ts       = _pkt_ts(pkt)
         src_ip   = dst_ip = "N/A"
         proto    = "Other"
         info     = ""
@@ -1463,13 +1511,12 @@ class ONetWatchApp(tk.Tk):
                else (data["proto"].lower(),)
                if data["proto"] in ("ARP","TCP","UDP","ICMP")
                else ())
-        with self._packets_lock:
-            idx = len(self.table_packets) - 1
-        self.tree.insert("", "end",
-                         text=str(idx), values=vals, tags=tag)
-        children = self.tree.get_children()
-        if len(children) > MAX_TREE_ROWS:
-            self.tree.delete(children[0])
+        row = self.tree.insert("", "end", values=vals, tags=tag)
+        self._tree_records[row] = data
+        if len(self._tree_records) > MAX_TREE_ROWS:
+            oldest = next(iter(self._tree_records))
+            del self._tree_records[oldest]
+            self.tree.delete(oldest)
         if self._autoscroll.get():
             self.tree.yview_moveto(1)
 
@@ -1477,9 +1524,10 @@ class ONetWatchApp(tk.Tk):
         filt = self._proto_filter.get()
         for i in self.tree.get_children():
             self.tree.delete(i)
+        self._tree_records.clear()
         with self._packets_lock:
-            snapshot = list(enumerate(self.table_packets))
-        for real_idx, data in snapshot:
+            snapshot = list(self.table_packets)
+        for data in snapshot:
             if filt != "ALL" and data["proto"] != filt:
                 continue
             vals = (
@@ -1491,16 +1539,33 @@ class ONetWatchApp(tk.Tk):
                    else (data["proto"].lower(),)
                    if data["proto"] in ("ARP","TCP","UDP","ICMP")
                    else ())
-            self.tree.insert("", "end",
-                             text=str(real_idx), values=vals, tags=tag)
+            row = self.tree.insert("", "end", values=vals, tags=tag)
+            self._tree_records[row] = data
+        self._resort(self.tree)
+
+    def _sort_table(self, tree, col: str):
+        """Header click: sort by that column, a second click reverses."""
+        last, desc = self._sort_by.get(tree, ("", True))
+        self._sort_by[tree] = (col, not desc if col == last else False)
+        self._resort(tree)
+
+    def _resort(self, tree):
+        """Put the rows of a table in the chosen order again."""
+        if tree not in self._sort_by:
+            return
+        col, desc = self._sort_by[tree]
+        rows = sorted(tree.get_children(), reverse=desc,
+                      key=lambda row: _sort_key(tree.set(row, col)))
+        for pos, row in enumerate(rows):
+            tree.move(row, "", pos)
 
     def _sort_tree(self, col: str):
         """Sort packet table by column header click."""
-        pass   # placeholder — stateless sort for live data is complex
+        self._sort_table(self.tree, col)
 
     def _sort_dev_tree(self, col: str):
         """Sort device table by column."""
-        pass
+        self._sort_table(self.dev_tree, col)
 
     # ════════════════════════════════════════════════════════════
     #  ARP TABLE
@@ -1593,6 +1658,7 @@ class ONetWatchApp(tk.Tk):
                 d.get("pkts", 0),
                 d.get("last", ""),
             ), tags=tag)
+        self._resort(self.dev_tree)
 
     # ════════════════════════════════════════════════════════════
     #  ALERTS
@@ -1677,11 +1743,8 @@ class ONetWatchApp(tk.Tk):
         sel = self.tree.selection()
         if not sel:
             return
-        try:
-            real_idx = int(self.tree.item(sel[0], "text"))
-            with self._packets_lock:
-                pkt = self.table_packets[real_idx]
-        except (ValueError, IndexError):
+        pkt = self._tree_records.get(sel[0])
+        if pkt is None:
             return
 
         src_ip = pkt["src_ip"]
@@ -1751,7 +1814,7 @@ class ONetWatchApp(tk.Tk):
 
 
     # ════════════════════════════════════════════════════════════
-    #  OFFLINE PCAP LOAD — no live capture required
+    #  OFFLINE PCAP LOAD (v1.1) — no live capture required
     # ════════════════════════════════════════════════════════════
     def load_pcap(self):
         """Replay a PCAP through the same analysis pipeline (sandbox-safe)."""
@@ -1829,6 +1892,300 @@ class ONetWatchApp(tk.Tk):
 
 
 # ════════════════════════════════════════════════════════════════════════════
+#  HTML REPORT PARTS
+# ════════════════════════════════════════════════════════════════════════════
+
+SEVERITY_HEX = {"critical": "#a01c1c", "high": "#d03b3b", "medium": "#d9822b",
+                "low": "#c9a227", "info": "#8a8984", "good": "#2e9e4f"}
+
+HTML_STYLE = """
+:root{--bg:#f4f4f2;--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#6f6e69;--line:#e2e1dc;--brand:#0e7c86;--chip:#efeeea}
+@media (prefers-color-scheme:dark){:root{--bg:#111110;--surface:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--muted:#98978f;--line:#2e2e2b;--brand:#3fc1cc;--chip:#262624}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1180px;margin:0 auto;padding:24px 16px 48px}h1{margin:0;font-size:22px}h1 span{color:var(--brand)}
+h2{font-size:16px;margin:26px 0 10px}.meta{color:var(--ink2);font-size:13px;margin:6px 0 20px}.meta b{color:var(--ink)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.tile,.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.tile .k{color:var(--ink2);font-size:12px}.tile .v{font-size:26px;font-weight:650;font-variant-numeric:tabular-nums}.tile .s{color:var(--muted);font-size:12px}
+.bar{display:grid;grid-template-columns:110px 1fr 48px;align-items:center;gap:10px;margin:6px 0;font-size:13px}
+.bar i{display:block;height:12px;border-radius:0 4px 4px 0;background:var(--brand);min-width:2px}.bar b{text-align:right;font-weight:400;font-variant-numeric:tabular-nums}
+.tools{display:flex;gap:8px;margin-bottom:10px}.tools input{flex:1;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit}
+.wrap{overflow-x:auto;background:var(--surface);border:1px solid var(--line);border-radius:10px}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--ink2);font-weight:600;white-space:nowrap}table.sort th{cursor:pointer;user-select:none}tr:last-child td{border-bottom:0}
+td.n{white-space:nowrap;font-variant-numeric:tabular-nums}td.b{font-family:ui-monospace,Consolas,monospace;font-size:12px;overflow-wrap:anywhere;min-width:220px}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--chip);border-radius:12px;padding:2px 9px;font-size:12px;margin:0 4px 4px 0}
+.chip::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--c);flex:none}
+.path{margin:8px 0;line-height:2}.path b{background:var(--chip);border-radius:8px;padding:3px 8px;font-weight:500}.path i{font-style:normal;color:var(--muted);font-size:12px;margin:0 4px}
+details{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 16px;margin:8px 0}summary{cursor:pointer;font-weight:600}details p{margin:8px 0}
+footer{color:var(--muted);font-size:12px;margin-top:26px}
+@media print{.tools{display:none}body{background:#fff}}
+"""
+
+HTML_SCRIPT = """
+document.querySelectorAll('table.sort').forEach(function(t){var b=t.tBodies[0];
+t.querySelectorAll('th').forEach(function(h,i){var up=false;h.addEventListener('click',function(){up=!up;
+Array.from(b.rows).sort(function(x,y){var c=x.cells[i].textContent.localeCompare(y.cells[i].textContent,undefined,{numeric:true});return up?c:-c})
+.forEach(function(r){b.appendChild(r)})})})});
+var q=document.getElementById('q');if(q)q.addEventListener('input',function(){var s=q.value.toLowerCase();
+document.querySelectorAll('table.find tbody tr, details.find').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(s)<0?'none':''})});
+"""
+
+
+def html_page(tool, version, credit, title, meta, body, note=""):
+    """Complete page. meta: (label, value) pairs; body: ready HTML."""
+    e = html.escape
+    info = "<br>".join(f"{e(str(k))}: <b>{e(str(v))}</b>" for k, v in meta)
+    return (f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f"<title>{e(tool)} — {e(title)}</title><style>{HTML_STYLE}</style></head><body><main>\n"
+            f'<h1><span>{e(tool)}</span> — {e(title)}</h1><div class="meta">{info}</div>\n{body}\n'
+            f"<footer>{e(tool)} {e(version)} · {e(credit)}{' — ' + e(note) if note else ''}</footer>\n"
+            f"</main><script>{HTML_SCRIPT}</script></body></html>\n")
+
+
+def html_tiles(tiles):
+    """tiles: (label, value, note)."""
+    return '<section class="tiles">' + "".join(
+        f'<div class="tile"><div class="k">{html.escape(str(k))}</div><div class="v">{html.escape(str(v))}</div>'
+        f'<div class="s">{html.escape(str(s))}</div></div>' for k, v, s in tiles) + "</section>\n"
+
+
+def html_bars(title, pairs, top=None):
+    """Bar per (label, number); top is the full-width value."""
+    top = top or max([n for _, n in pairs] or [1]) or 1
+    return f'<h2>{html.escape(title)}</h2><div class="card">' + "".join(
+        f'<div class="bar"><span>{html.escape(str(k))}</span><span>'
+        + (f'<i style="width:{n * 100 / top:.1f}%"></i>' if n else "") + f"</span><b>{n:g}</b></div>"
+        for k, n in pairs) + "</div>\n"
+
+
+def html_chip(text, severity="info"):
+    return (f'<span class="chip" style="--c:{SEVERITY_HEX.get(severity, SEVERITY_HEX["info"])}">'
+            f"{html.escape(str(text))}</span>")
+
+
+def html_table(headers, rows, find=False):
+    """rows: cells as text, or (html, css class) for ready HTML."""
+    def cell(c):
+        return f'<td class="{c[1]}">{c[0]}</td>' if isinstance(c, tuple) else f"<td>{html.escape(str(c))}</td>"
+    return (f'<div class="wrap"><table class="sort{" find" if find else ""}"><thead><tr>'
+            + "".join(f"<th>{html.escape(h)}</th>" for h in headers) + "</tr></thead><tbody>"
+            + "".join("<tr>" + "".join(cell(c) for c in r) + "</tr>\n" for r in rows)
+            + "</tbody></table></div>\n")
+
+
+def html_search(placeholder):
+    return (f'<div class="tools"><input id="q" type="search" placeholder="{html.escape(placeholder)}" '
+            f'aria-label="Filter"></div>\n')
+
+
+def capture_page(title, meta, stats, protocols, packets, devices):
+    """HTML report of one capture."""
+    body = html_tiles([("Packets", stats["total_packets"], ""),
+                       ("Alerts", stats["alerts"], "packets with an ARP finding"),
+                       ("Devices", stats["unique_devices"], "addresses seen")])
+    if protocols:
+        body += html_bars("Protocols", sorted(protocols.items(), key=lambda x: -x[1]))
+    body += "<h2>Alerts</h2>\n"
+    alerts = [p for p in packets if p.get("alert")]
+    if alerts:
+        body += html_table(("Time", "Finding", "Source IP", "Source MAC"),
+                           [(p["time"], p["alert"], p["src_ip"], p["src_mac"]) for p in alerts])
+    else:
+        body += '<div class="card">No ARP finding in this capture.</div>\n'
+    body += "<h2>Devices</h2>\n" + html_search("Filter devices") + html_table(
+        ("IP", "MAC", "Hostname", "Sent", "Received", "Packets", "Last seen"),
+        [(d["ip"], d.get("mac") or "—", d.get("dns") or "—",
+          _fmt_bytes(d.get("bytes_out", 0)), _fmt_bytes(d.get("bytes_in", 0)),
+          d.get("pkts", 0), d.get("last", "")) for d in devices], find=True)
+    return html_page(APP_NAME, VERSION, f"{DEVELOPER} · {WEBSITE}", title, meta, body)
+
+
+# ════════════════════════════════════════════════════════════════════════════
+#  TERMINAL MODE — capture, report and comparison without a window
+# ════════════════════════════════════════════════════════════════════════════
+def single_interrupt() -> None:
+    """Make one Ctrl+C count once.
+
+    A packaged program receives it twice, and the second one would break off
+    the clean-up that the first one started."""
+    armed = True
+
+    def rearm():
+        nonlocal armed
+        armed = True
+
+    def handler(signum, frame):
+        nonlocal armed
+        if not armed:           # the second one arrives while the first is raised
+            return
+        armed = False
+        timer = threading.Timer(0.7, rearm)
+        timer.daemon = True
+        timer.start()
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGINT, handler)
+    atexit.register(signal.signal, signal.SIGINT, signal.SIG_IGN)
+
+
+class TerminalSession:
+    """The checks of the window, fed one packet at a time."""
+
+    def __init__(self, gateway: str = ""):
+        self.arp       = ARPEngine()
+        self.arp.set_gateway(gateway)
+        self.devices   = DeviceTracker()
+        self.records   = deque(maxlen=MAX_TABLE_ROWS)
+        self.findings: list = []
+        self.arp_table: dict = {}
+        self.protocols = defaultdict(int)
+        self.total     = 0
+
+    def feed(self, pkt):
+        ts      = _pkt_ts(pkt)
+        src_ip  = dst_ip = "N/A"
+        proto   = "Other"
+        info    = ""
+        alerts  = []
+        src_mac = pkt[Ether].src if pkt.haslayer(Ether) else "N/A"
+        size    = len(pkt)
+        if pkt.haslayer(ARP):
+            proto  = "ARP"
+            src_ip = pkt[ARP].psrc
+            dst_ip = pkt[ARP].pdst
+            info   = "ARP who-has" if pkt[ARP].op == 1 else "ARP is-at"
+            alerts = self.arp.analyze(pkt)
+            self.arp_table[src_ip] = {"mac": pkt[ARP].hwsrc, "last": ts}
+        elif pkt.haslayer(IP):
+            src_ip = pkt[IP].src
+            dst_ip = pkt[IP].dst
+            if pkt.haslayer(TCP):
+                proto = "TCP"
+                info  = f":{pkt[TCP].sport} → :{pkt[TCP].dport} [{pkt[TCP].flags}]"
+            elif pkt.haslayer(UDP):
+                proto = "UDP"
+                info  = f":{pkt[UDP].sport} → :{pkt[UDP].dport}"
+            elif pkt.haslayer(ICMP):
+                proto = "ICMP"
+                info  = f"type={pkt[ICMP].type}"
+            else:
+                proto = "IP"
+        self.devices.touch(src_ip, dst_ip, src_mac, size, ts)
+        self.total += 1
+        self.protocols[proto] += 1
+        record = {"time": ts, "src_ip": src_ip, "dst_ip": dst_ip, "src_mac": src_mac,
+                  "proto": proto, "size": size, "payload": info, "alert": " | ".join(alerts)}
+        self.records.append(record)
+        if alerts:
+            self.findings.append(record)
+            print(f"  [!] {ts}  {record['alert']}")
+
+    def write(self, base: str, title: str, meta: list) -> None:
+        devices = self.devices.snapshot()
+        stats   = {"total_packets": self.total, "alerts": len(self.findings),
+                   "unique_devices": len(devices)}
+        with open(base + ".json", "w", encoding="utf-8") as f:
+            json.dump({"tool": APP_NAME, "version": VERSION, "exported": _full_ts(),
+                       "stats": stats, "protocols": self.protocols,
+                       "alerts": self.findings, "packets": list(self.records),
+                       "arp_table": self.arp_table, "all_devices": devices},
+                      f, indent=2, default=str)
+        with open(base + ".html", "w", encoding="utf-8") as f:
+            f.write(capture_page(title, [("Generated", _full_ts())] + meta, stats,
+                                 self.protocols, self.findings, devices))
+        print(f"  [=] {self.total} packets, {len(devices)} devices, {len(self.findings)} alerts")
+        print(f"  [+] {base}.json\n  [+] {base}.html")
+
+
+def terminal_capture(iface, out, seconds, count, gateway) -> int:
+    if iface not in get_if_list():
+        print(f"  [!] No such interface: {iface}  (available: {', '.join(get_if_list())})")
+        return 1
+    out     = out or f"onetwatch_{datetime.now():%Y%m%d_%H%M%S}.pcap"
+    session = TerminalSession(gateway)
+    try:
+        with PcapWriter(out, sync=True) as pcap:
+            def take(pkt):
+                pcap.write(pkt)
+                session.feed(pkt)
+            print(f"  [*] Capturing on {iface}, Ctrl+C ends it")
+            try:
+                sniff(iface=iface, prn=take, store=False,
+                      timeout=seconds or None, count=count or 0)
+            except KeyboardInterrupt:
+                pass
+        if not session.total:
+            wrpcap(out, [])
+        print(f"\n  [+] {out}")
+        session.write(os.path.splitext(out)[0], "Live Capture Report",
+                      [("Interface", iface), ("Gateway", gateway or "not set")])
+    except OSError as exc:
+        print(f"  [!] {exc}")
+        return 1
+    return 0
+
+
+def terminal_report(path, gateway) -> int:
+    session = TerminalSession(gateway)
+    try:
+        with PcapReader(path) as pcap:
+            for pkt in pcap:
+                session.feed(pkt)
+        session.write(os.path.splitext(path)[0], "Capture File Report",
+                      [("File", os.path.basename(path)), ("Gateway", gateway or "not set")])
+    except Exception as exc:
+        print(f"  [!] Cannot read {path}: {exc}")
+        return 1
+    return 0
+
+
+def load_devices(path) -> dict:
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or "all_devices" not in data:
+        raise ValueError(f"not a JSON report of {APP_NAME}")
+    return {d["ip"]: d for d in data["all_devices"]}
+
+
+def terminal_compare(old_path, new_path, html_out) -> int:
+    reports = []
+    for path in (old_path, new_path):
+        try:
+            reports.append(load_devices(path))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"  [!] {path}: {exc}")
+            return 1
+    old, new = reports
+    # the MAC of an outside address is the router's, so only local ones count
+    rows  = [(ip, "new", "—", new[ip].get("mac") or "—") for ip in new if ip not in old]
+    rows += [(ip, "gone", old[ip].get("mac") or "—", "—") for ip in old if ip not in new]
+    rows += [(ip, "MAC changed", old[ip]["mac"], new[ip]["mac"]) for ip in new
+             if ip in old and _is_private(ip) and old[ip].get("mac") and new[ip].get("mac")
+             and old[ip]["mac"].lower() != new[ip]["mac"].lower()]
+    rows.sort(key=lambda row: (row[1], _sort_key(row[0])))
+    tally = {kind: sum(row[1] == kind for row in rows) for kind in ("new", "gone", "MAC changed")}
+    print(f"  [=] {len(old)} devices before, {len(new)} now: "
+          + ", ".join(f"{n} {kind}" for kind, n in tally.items()))
+    for ip, kind, before, now in rows:
+        print(f"      {kind:<12} {ip:<18} {before} → {now}")
+    if html_out:
+        body = html_tiles([(kind.capitalize(), n, "") for kind, n in tally.items()]) + "<h2>Differences</h2>\n"
+        body += (html_search("Filter devices") + html_table(("IP", "Change", "MAC before", "MAC now"), rows, find=True)
+                 if rows else '<div class="card">The devices are the same in both reports.</div>\n')
+        try:
+            with open(html_out, "w", encoding="utf-8") as f:
+                f.write(html_page(APP_NAME, VERSION, f"{DEVELOPER} · {WEBSITE}", "Device Comparison",
+                                  [("Before", os.path.basename(old_path)), ("Now", os.path.basename(new_path))], body))
+        except OSError as exc:
+            print(f"  [!] {exc}")
+            return 1
+        print(f"  [+] {html_out}")
+    return 0
+
+
+# ════════════════════════════════════════════════════════════════════════════
 #  ENTRY POINT
 # ════════════════════════════════════════════════════════════════════════════
 if __name__ == "__main__":
@@ -1841,7 +2198,23 @@ if __name__ == "__main__":
                     help="Load a PCAP offline (no live capture; root not required)")
     ap.add_argument("--no-geo", action="store_true",
                     help="Disable GeoIP external lookups")
+    term = ap.add_argument_group("terminal mode (no window)")
+    term.add_argument("--capture", metavar="IFACE",
+                      help="Capture on IFACE, write a pcap with a JSON and HTML report")
+    term.add_argument("--out", metavar="FILE", help="pcap file of --capture")
+    term.add_argument("--seconds", type=int, default=0, metavar="N", help="End --capture after N seconds")
+    term.add_argument("--count", type=int, default=0, metavar="N", help="End --capture after N packets")
+    term.add_argument("--report", metavar="FILE",
+                      help="Read a pcap or pcapng file, write a JSON and HTML report next to it")
+    term.add_argument("--gateway", metavar="IP", default="", help="Gateway to watch in --capture and --report")
+    term.add_argument("--compare", nargs=2, metavar=("OLD", "NEW"), help="Compare the devices of two JSON reports")
+    term.add_argument("--html", metavar="FILE", help="Write the comparison as HTML too")
     args, _unknown = ap.parse_known_args()
+
+    if args.compare:
+        sys.exit(terminal_compare(*args.compare, args.html))
+    if args.report:
+        sys.exit(terminal_report(args.report, args.gateway))
 
     need_root = not args.pcap
     if need_root and platform.system() != "Windows" and os.geteuid() != 0:
@@ -1850,8 +2223,15 @@ if __name__ == "__main__":
             f"      Run:  sudo ONetWatch\n"
             f"      Or:   ONetWatch --pcap /path/to/file.pcap\n")
         sys.exit(1)
+    if args.capture:
+        single_interrupt()
+        sys.exit(terminal_capture(args.capture, args.out, args.seconds, args.count, args.gateway))
 
-    app = ONetWatchApp()
+    try:
+        app = ONetWatchApp()
+    except tk.TclError as e:
+        sys.exit(f"{APP_NAME}: cannot open the window, a desktop session is required ({e}). "
+                 "The command line works without one: ONetWatch --help")
     if args.no_geo:
         app._geo_enabled.set(False)
     if args.pcap:

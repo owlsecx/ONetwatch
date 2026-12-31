@@ -3,16 +3,16 @@
 <p align="center"><b>Network MITM · ARP · Packet Sentinel</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-Linux-0a0a0a?style=flat-square&labelColor=b30000" alt="Platform Linux"/>
-  <img src="https://img.shields.io/badge/Category-ONetwork-0a0a0a?style=flat-square&labelColor=b30000" alt="Category ONetwork"/>
-  <img src="https://img.shields.io/badge/License-GPL--2.0--only-0a0a0a?style=flat-square&labelColor=b30000" alt="License GPL-2.0-only"/>
-  <img src="https://img.shields.io/badge/Python-3.8%2B-0a0a0a?style=flat-square&labelColor=b30000" alt="Python 3.8+"/>
-  <img src="https://img.shields.io/badge/OwlSec-Toolkit-0a0a0a?style=flat-square&labelColor=b30000" alt="OwlSec Toolkit"/>
-  <img src="https://img.shields.io/badge/Version-1.0-0a0a0a?style=flat-square&labelColor=b30000" alt="Version 1.0"/>
+  <img src="https://img.shields.io/badge/Platform-Linux-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Category-ONetwork-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/License-GPL--2.0--only-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Python-3.8%2B-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/OwlSec-Toolkit-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Version-2.0.0-0a0a0a?style=flat-square&labelColor=b30000"/>
 </p>
 
 <p align="center">
-  <a href="https://github.com/owlsecx/ONetwatch/releases/tag/v1.0"><b>⬇️ Download v1.0</b></a> ·
+  <a href="https://github.com/owlsecx/ONetwatch/releases/tag/v2.0.0"><b>⬇️ Download v2.0.0</b></a> ·
   <a href="https://owlsec.org"><b>owlsec.org</b></a>
 </p>
 
@@ -28,7 +28,7 @@
 > 🔓 **ONetwatch is fully open source.** The complete source code is published in
 > this repository under the GNU GPL-2.0. Nothing is hidden: read it, build it, audit it.
 
-ONetWatch is a Tkinter desktop network monitor and packet sentinel for ARP / TCP / UDP / ICMP / IP capture with ARP-spoofing detection (IP-MAC mismatch, gratuitous ARP, flood, gateway impersonation). It includes DNS PTR caching, optional GeoIP, an all-device tracker, alerts, and CSV / JSON / TXT export. Live capture typically needs root; `--pcap` enables offline analysis without root.
+ONetWatch is a Tkinter desktop network monitor and packet sentinel for ARP / TCP / UDP / ICMP / IP capture with ARP-spoofing detection (IP-MAC mismatch, gratuitous ARP, flood, gateway impersonation). It includes DNS PTR caching, optional GeoIP, an all-device tracker, alerts, and CSV / JSON / TXT / HTML export. Live capture typically needs root; `--pcap` enables offline analysis without root.
 
 ---
 
@@ -46,7 +46,9 @@ ARP poisoning still shows up on assessments, and I wanted a single desktop senti
 - Background DNS PTR resolver with TTL cache; optional GeoIP (disable with `--no-geo`)
 - All-device tracker with per-device bandwidth and a protocol filter bar
 - Alert flash and audio bell on MITM-style events
-- Export results to CSV / JSON / TXT; offline `--pcap` mode without live capture
+- Export results to CSV / JSON / TXT / HTML; offline `--pcap` mode without live capture
+- Packet and device tables sort by any column
+- Terminal mode without a window: capture to pcap, report from a pcap file, comparison of two reports
 
 ---
 
@@ -62,7 +64,7 @@ ARP poisoning still shows up on assessments, and I wanted a single desktop senti
 ## 📥 Install / Download
 
 **Prebuilt Linux x86-64 binary** — download `ONetWatch` from the
-[v1.0 release](https://github.com/owlsecx/ONetwatch/releases/tag/v1.0):
+[v2.0.0 release](https://github.com/owlsecx/ONetwatch/releases/tag/v2.0.0):
 
 ```bash
 chmod +x ONetWatch
@@ -88,6 +90,19 @@ sudo ./ONetWatch
 ./ONetWatch --pcap capture.pcap --no-geo
 ./ONetWatch --pcap sample.pcap
 ./ONetWatch --help
+```
+
+Without a window:
+
+```bash
+# capture 60 seconds: lan.pcap, lan.json and lan.html
+sudo ./ONetWatch --capture eth0 --out lan.pcap --seconds 60 --gateway 192.168.1.1
+
+# report from a capture file (lan.json and lan.html next to it), no root
+./ONetWatch --report lan.pcap --gateway 192.168.1.1
+
+# new and missing devices, changed MAC addresses
+./ONetWatch --compare old.json new.json --html changes.html
 ```
 
 ---
@@ -134,9 +149,3 @@ This tool is part of the [OwlSec collection](https://github.com/owlsecx/owl-os#t
 © 2026 Khaled.s.Haddad / Owlsec LLC
 
 Released under the [GNU General Public License v2.0 only](LICENSE) (SPDX: `GPL-2.0-only`).
-
-This tool links against Scapy (GPL-2.0), so the tool as a whole is distributed
-under GPL-2.0. Its full source code is published in this repository (`ONetWatch.py`).
-
-> Other OwlSec tools are separate, independent programs and remain under their
-> own licences. This licence applies only to this repository.
