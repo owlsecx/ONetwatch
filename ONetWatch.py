@@ -2236,7 +2236,12 @@ if __name__ == "__main__":
 
     try:
         app = ONetWatchApp()
-    except tk.TclError as e:
+    except Exception as e:
+        if tk is None or type(e).__name__ != "TclError":
+            if tk is None:
+                sys.exit(f"{APP_NAME}: cannot open the window, tkinter/X11 libraries are required. "
+                         "The command line works without them: ONetWatch --help")
+            raise
         sys.exit(f"{APP_NAME}: cannot open the window, a desktop session is required ({e}). "
                  "The command line works without one: ONetWatch --help")
     if args.no_geo:
