@@ -50,8 +50,15 @@ import urllib.request
 from collections import defaultdict, deque
 from datetime import datetime
 
-import tkinter as tk
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+try:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, scrolledtext, ttk
+except ImportError:
+    tk = None
+    filedialog = None
+    messagebox = None
+    scrolledtext = None
+    ttk = None
 
 # ── Suppress scapy noise ────────────────────────────────────────────────────
 warnings.filterwarnings("ignore", module=r"scapy\.")
@@ -390,7 +397,7 @@ class DeviceTracker:
 # ════════════════════════════════════════════════════════════════════════════
 #  EXPORT ENGINE — user chooses format + path
 # ════════════════════════════════════════════════════════════════════════════
-class ExportDialog(tk.Toplevel):
+class ExportDialog(tk.Toplevel if tk else object):
     """Modal dialog: user picks output format and save location."""
 
     FORMATS = ["JSON", "CSV", "TXT (Human-readable)", "HTML (Report)"]
@@ -620,7 +627,7 @@ class ExportDialog(tk.Toplevel):
 # ════════════════════════════════════════════════════════════════════════════
 #  HELP WINDOW — animated, tabbed, rich content
 # ════════════════════════════════════════════════════════════════════════════
-class HelpWindow(tk.Toplevel):
+class HelpWindow(tk.Toplevel if tk else object):
     _SECTIONS = {
         "Quick Start": (CYAN, """
 STEP 1 — Select your network interface from the dropdown.
@@ -844,7 +851,7 @@ About
 # ════════════════════════════════════════════════════════════════════════════
 #  MAIN APPLICATION
 # ════════════════════════════════════════════════════════════════════════════
-class ONetWatchApp(tk.Tk):
+class ONetWatchApp(tk.Tk if tk else object):
 
     def __init__(self):
         super().__init__()
